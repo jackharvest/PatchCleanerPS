@@ -3,7 +3,7 @@
 # PatchCleanerPS
 The spiritual successor to John Crawford's PatchCleaner at homedev.com.au, but written completely in powershell.
 
-![Version](https://img.shields.io/badge/version-1.0.4-blue)
+![Version](https://img.shields.io/badge/version-1.0.5-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![Author](https://img.shields.io/badge/author-jackharvest-orange)
 
@@ -16,6 +16,7 @@ The spiritual successor to John Crawford's PatchCleaner at homedev.com.au, but w
 - Optional **dry-run** functionality to preview changes
 - **Vendor exclusion list** support
 - **Cleans up empty folders** in `C:\Windows\Installer`
+- **Log file** of every run, dry runs included
 
 ---
 
@@ -62,6 +63,11 @@ PatchCleanerPS.exe -Auto
 .\PatchCleanerPS.ps1 -AutoDryAll -ExcludeVendors 'Microsoft','Adobe'
 or
 PatchCleanerPS.exe -AutoDryAll -ExcludeVendors 'Microsoft','Adobe'
+
+## $\textcolor{yellow}{\text{Log File}}$
+Every run, dry runs included, is added to `C:\Temp\PatchCleanerPS.log`: version, mode, vendor filter, what happened to each file (`IN USE`, `EXCLUDED`, `ORPHANED`, `MOVED`, `DELETED` or `FAILED`), folders, errors and totals.
+
+If the log can't be written you get a warning and the run carries on.
 
 ## $\textcolor{yellow}{\text{Safety First}}$
 -Files are cross-referenced against installed applications and patches
