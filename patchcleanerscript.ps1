@@ -1,8 +1,8 @@
 ﻿# PatchCleanerPS — Interactive & Auto Modes
-# Version       : 1.0.0
+# Version       : 1.0.5
 # Author        : jackharvest
 # License       : MIT
-# Last Updated  : 2025-07-07
+# Last Updated  : 2026-12-21
 # =============================================================================
 # PowerShell successor to PatchCleaner. Scans **C:\Windows\Installer** for
 # orphaned .MSI / .MSP files, then deletes or quarantines them. Empty
@@ -15,6 +15,8 @@ param(
     [switch]   $AutoDry     = $false,
     [switch]   $AutoDryAll  = $false
 )
+
+$ScriptVersion = '1.0.5'
 
 # ---------------------------------------------------------------------------
 # Update-check: Ensure this exe is the latest release (skip when running .ps1)
@@ -49,6 +51,32 @@ function Format-Size([long]$bytes) {
     if ($bytes -lt 1MB)   { "{0:N2} KB" -f ($bytes/1KB) }
     elseif ($bytes -lt 1GB){ "{0:N2} MB" -f ($bytes/1MB) }
     else                   { "{0:N2} GB" -f ($bytes/1GB) }
+}
+
+# Log file: if it can't be written, warn once and carry on without it
+function Start-Log($path) {
+    $script:logFile = $path
+    $script:logOk   = $true
+    try {
+        $dir = Split-Path $path
+        if (-not (Test-Path $dir)) {
+            New-Item $dir -ItemType Directory -Force -ErrorAction Stop | Out-Null
+        }
+    } catch {
+        $script:logOk = $false
+        Write-Warning "Can't write the log ($path): $($_.Exception.Message)"
+    }
+}
+
+function Log($msg) {
+    if (-not $script:logOk) { return }
+    try {
+        (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + "`t$msg" |
+            Out-File -FilePath $script:logFile -Append -Encoding utf8 -ErrorAction Stop
+    } catch {
+        $script:logOk = $false
+        Write-Warning "Can't write the log ($($script:logFile)): $($_.Exception.Message)"
+    }
 }
 
 function Build-KeepSet {
@@ -153,12 +181,29 @@ function Run-Cleanup {
             '3' { $WhatIf = $false }
             default { $WhatIf = $true }
         }
+    }
 
+    # Start the log
+    $modeName = if ($Auto) { 'Auto (delete)' }
+        elseif ($AutoAll)    { 'AutoAll (delete)' }
+        elseif ($AutoDry)    { 'AutoDry (dry run)' }
+        elseif ($AutoDryAll) { 'AutoDryAll (dry run)' }
+        elseif ($WhatIf)     { 'Interactive (dry run)' }
+        elseif ($MoveMode)   { 'Interactive (move)' }
+        else                 { 'Interactive (delete)' }
+    $insDir = 'C:\Windows\Installer'
+    Start-Log 'C:\Temp\PatchCleanerPS.log'
+    Log "===== PatchCleanerPS v$ScriptVersion ====="
+    Log "Mode: $modeName"
+    Log "Folder: $insDir"
+
+    if ($Interactive) {
         # Elevation check for live runs
         if (-not $WhatIf) {
             $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
             if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
                 Write-Host 'ERROR: run PowerShell **as Administrator** for live actions.' -ForegroundColor Red
+                Log 'ERROR: not running as Administrator, stopped. Nothing was changed.'
                 exit 1
             }
         }
@@ -173,17 +218,7 @@ function Run-Cleanup {
         }
     }
 
-    # Paths & logger
-    $logDir  = 'C:\Temp'
-    if (-not (Test-Path $logDir)) {
-        New-Item $logDir -ItemType Directory -Force | Out-Null
-    }
-    $logFile = Join-Path $logDir 'PatchCleanerPS.log'
-    function Log($msg) {
-        (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + "`t$msg" |
-            Out-File -FilePath $logFile -Append -Encoding utf8
-    }
-    $insDir = 'C:\Windows\Installer'
+    Log "Excluded vendors: $(if ($ExcludeVendors) { $ExcludeVendors -join ', ' } else { 'none' })"
 
     # Create restore point for live runs
     if (-not $WhatIf) {
@@ -193,18 +228,30 @@ function Run-Cleanup {
             Log 'Restore point created.'
         } catch {
             Write-Host 'ERROR: failed to create restore point, aborting.' -ForegroundColor Red
+            Log "ERROR: failed to create restore point, stopped. Nothing was changed. $($_.Exception.Message)"
             exit 1
         }
     }
 
     # Build keep set & scan files
-    $keepSet = Build-KeepSet
-    $files   = Get-ChildItem $insDir -Recurse -File -Force | Where-Object { $_.Extension -match '\.(msi|msp)$' }
-    $total   = $files.Count
+    $errCnt  = 0
+    $keepSet = @{}
+    Build-KeepSet 2>&1 | ForEach-Object {
+        if ($_ -is [System.Management.Automation.ErrorRecord]) {
+            $errCnt++
+            Write-Host "ERROR: $_" -ForegroundColor Red
+            Log "ERROR: reading installed products: $_"
+        } else { $keepSet = $_ }
+    }
+    $files   = Get-ChildItem $insDir -Recurse -File -Force -ErrorVariable scanErr | Where-Object { $_.Extension -match '\.(msi|msp)$' }
+    $total   = @($files).Count
+    foreach ($e in $scanErr) { $errCnt++; Log "ERROR: scanning: $e" }
+    Log "Packages in use: $($keepSet.Count), .msi/.msp files found: $total"
 
     [long]$usedBytes = 0; $usedCnt = 0
     [long]$excBytes  = 0; $excCnt  = 0
     [long]$orpBytes  = 0; $orpCnt  = 0
+    [long]$failBytes = 0; $failCnt = 0
 
     $i = 0
     foreach ($f in $files) {
@@ -215,21 +262,34 @@ function Run-Cleanup {
         $size = $f.Length; $key = $f.Name.ToLower()
         if ($keepSet[$key]) {
             $usedCnt++; $usedBytes += $size
+            Log "IN USE`t$($f.FullName) ($(Format-Size $size))"
             continue
         }
         if (Is-Excluded $f) {
             $excCnt++; $excBytes += $size
+            Log "EXCLUDED`t$($f.FullName) ($(Format-Size $size))"
             continue
         }
         # orphaned
-        $orpCnt++; $orpBytes += $size
+        $result = 'ORPHANED'
         if (-not $WhatIf) {
-            if ($MoveMode) {
-                Move-Item $f.FullName -Destination $QuarDir -Force -Confirm:$false
-            } else {
-                Remove-Item $f.FullName -Force -Confirm:$false
+            try {
+                if ($MoveMode) {
+                    Move-Item $f.FullName -Destination $QuarDir -Force -Confirm:$false -ErrorAction Stop
+                    $result = 'MOVED'
+                } else {
+                    Remove-Item $f.FullName -Force -Confirm:$false -ErrorAction Stop
+                    $result = 'DELETED'
+                }
+            } catch {
+                $failCnt++; $failBytes += $size; $errCnt++
+                Write-Host "ERROR: $($f.FullName): $($_.Exception.Message)" -ForegroundColor Red
+                Log "FAILED`t$($f.FullName) ($(Format-Size $size)): $($_.Exception.Message)"
+                continue
             }
         }
+        $orpCnt++; $orpBytes += $size
+        Log "$result`t$($f.FullName) ($(Format-Size $size))"
     }
     if ($Interactive) { Write-Progress -Activity 'Scanning installer files' -Completed }
 
@@ -238,8 +298,18 @@ function Run-Cleanup {
         Sort-Object FullName -Descending |
         Where-Object { (Get-ChildItem $_ -Force -ErrorAction SilentlyContinue).Count -eq 0 } |
         ForEach-Object {
-            if (-not $WhatIf) {
-                try { Remove-Item $_.FullName -Recurse -Force -Confirm:$false } catch {}
+            $dir = $_.FullName
+            if ($WhatIf) {
+                Log "FOLDER`t$dir (a live run would remove it)"
+            } else {
+                $rmErr = $null
+                try { Remove-Item $dir -Recurse -Force -Confirm:$false -ErrorVariable rmErr } catch { $rmErr = $_ }
+                if ($rmErr) {
+                    $errCnt++
+                    Log "FAILED`t$dir (folder): $(@($rmErr)[0])"
+                } else {
+                    Log "REMOVED FOLDER`t$dir"
+                }
             }
         }
 
@@ -247,6 +317,7 @@ function Run-Cleanup {
     $usedStr = Format-Size $usedBytes
     $excStr  = Format-Size $excBytes
     $orpStr  = Format-Size $orpBytes
+    $failStr = Format-Size $failBytes
     $mode    = if ($WhatIf) { 'Completed (WhatIf)' } else { 'Completed' }
 
     Write-Host '=======================' -ForegroundColor Cyan -BackgroundColor DarkBlue
@@ -255,13 +326,18 @@ function Run-Cleanup {
     Write-Host "=== $usedCnt files still used, $usedStr ===" -ForegroundColor Red
     Write-Host "=== $excCnt files excluded, $excStr ===" -ForegroundColor Yellow
     if ($WhatIf) {
-        Write-Host "=== $orpCnt files orphaned, $orpStr ===" -ForegroundColor Green
+        $done = 'orphaned'
     } elseif ($MoveMode) {
-        Write-Host "=== $orpCnt files moved, $orpStr ===" -ForegroundColor Green
+        $done = 'moved'
     } else {
-        Write-Host "=== $orpCnt files deleted, $orpStr ===" -ForegroundColor Green
+        $done = 'deleted'
     }
-    Write-Host "Log: $logFile"
+    Write-Host "=== $orpCnt files $done, $orpStr ===" -ForegroundColor Green
+    if ($failCnt) { Write-Host "=== $failCnt files failed, $failStr ===" -ForegroundColor Red }
+
+    Log "Total: $usedCnt in use ($usedStr), $excCnt excluded ($excStr), $orpCnt $done ($orpStr), $failCnt failed ($failStr), $errCnt errors"
+    Log "===== $mode ====="
+    if ($script:logOk) { Write-Host "Log: $($script:logFile)" }
 }
 
 # ---------------------------------------------------------------------------
