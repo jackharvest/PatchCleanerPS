@@ -52,17 +52,19 @@ PatchCleanerPS.exe -Auto
 ## Supported Parameters
 | Parameter         | Description                                                      |
 | ----------------- | ---------------------------------------------------------------- |
-| `-Auto`           | Automatically delete orphaned files (prompts for each one)       |
-| `-AutoAll`        | Automatically delete **all** orphaned files without prompting    |
-| `-AutoDry`        | Perform a dry-run (preview deletions), with confirmation prompts |
-| `-AutoDryAll`     | Perform a dry-run (preview deletions), no prompts                |
+| `-Auto`           | Delete orphaned files, no prompts, keeping Acrobat by default    |
+| `-AutoAll`        | Delete **all** orphaned files, no prompts, no default exclusions |
+| `-AutoDry`        | Preview of `-Auto`, nothing is changed                           |
+| `-AutoDryAll`     | Preview of `-AutoAll`, nothing is changed                        |
 | `-ExcludeVendors` | Exclude files from specified vendors (e.g. Microsoft, Adobe)     |
 
 ## $\textcolor{yellow}{\text{Example}}$
 ### Preview what would be deleted, no prompts, excluding Microsoft and Adobe installers
 .\PatchCleanerPS.ps1 -AutoDryAll -ExcludeVendors 'Microsoft','Adobe'
 or
-PatchCleanerPS.exe -AutoDryAll -ExcludeVendors 'Microsoft','Adobe'
+PatchCleanerPS.exe -AutoDryAll -ExcludeVendors "Microsoft|Adobe"
+
+The .exe takes the vendors as one value, so separate them with `|` there. A comma list is not split and excludes nothing.
 
 ## $\textcolor{yellow}{\text{Log File}}$
 Every run, dry runs included, is added to `C:\Temp\PatchCleanerPS.log`: version, mode, vendor filter, what happened to each file (`IN USE`, `EXCLUDED`, `ORPHANED`, `MOVED`, `DELETED` or `FAILED`), folders, errors and totals.
