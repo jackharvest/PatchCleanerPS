@@ -253,6 +253,9 @@ function Run-Cleanup {
     [long]$orpBytes  = 0; $orpCnt  = 0
     [long]$failBytes = 0; $failCnt = 0
 
+    # Dry runs: what a live run would have removed, so the folder check sees the same thing
+    $gone = @{}
+
     $i = 0
     foreach ($f in $files) {
         $i++
@@ -272,13 +275,15 @@ function Run-Cleanup {
         }
         # orphaned
         $result = 'ORPHANED'
-        if (-not $WhatIf) {
+        if ($WhatIf) {
+            $gone[$f.FullName] = $true
+        } else {
             try {
                 if ($MoveMode) {
-                    Move-Item $f.FullName -Destination $QuarDir -Force -Confirm:$false -ErrorAction Stop
+                    Move-Item -LiteralPath $f.FullName -Destination $QuarDir -Force -Confirm:$false -ErrorAction Stop
                     $result = 'MOVED'
                 } else {
-                    Remove-Item $f.FullName -Force -Confirm:$false -ErrorAction Stop
+                    Remove-Item -LiteralPath $f.FullName -Force -Confirm:$false -ErrorAction Stop
                     $result = 'DELETED'
                 }
             } catch {
@@ -296,14 +301,18 @@ function Run-Cleanup {
     # Remove empty directories
     Get-ChildItem $insDir -Recurse -Directory -Force -ErrorAction SilentlyContinue |
         Sort-Object FullName -Descending |
-        Where-Object { (Get-ChildItem $_ -Force -ErrorAction SilentlyContinue).Count -eq 0 } |
+        Where-Object {
+            try { -not (Get-ChildItem -LiteralPath $_.FullName -Force -ErrorAction Stop | Where-Object { -not $gone[$_.FullName] }) }
+            catch { $false }
+        } |
         ForEach-Object {
             $dir = $_.FullName
             if ($WhatIf) {
+                $gone[$dir] = $true
                 Log "FOLDER`t$dir (a live run would remove it)"
             } else {
                 $rmErr = $null
-                try { Remove-Item $dir -Recurse -Force -Confirm:$false -ErrorVariable rmErr } catch { $rmErr = $_ }
+                try { Remove-Item -LiteralPath $dir -Recurse -Force -Confirm:$false -ErrorVariable rmErr } catch { $rmErr = $_ }
                 if ($rmErr) {
                     $errCnt++
                     Log "FAILED`t$dir (folder): $(@($rmErr)[0])"
